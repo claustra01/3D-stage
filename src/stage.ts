@@ -1,14 +1,10 @@
 import * as THREE from 'three';
 import { MMDLoader, PmxObject, type MMD } from '@moeru/three-mmd';
+import { MMDToonMaterial } from '@moeru/three-mmd/materials/toon';
 import { applyPose, BLACK, WHITE, type Pose } from './pose';
 
 /** The figures, as distributed (source and terms: README.md). */
 const MODEL_DIR = `${import.meta.env.BASE_URL}models/sour-miku/`;
-
-/** The stage reaches this far beyond the furthest point of the figures, measured from its axis. */
-const STAGE_MARGIN = 1.1;
-/** Stage thickness as a share of its radius. */
-const STAGE_THICKNESS = 0.12;
 
 export interface Figure {
   mmd: MMD;
@@ -23,7 +19,8 @@ export interface Stage {
    */
   group: THREE.Group;
   figures: Figure[];
-  /** Height of the tallest figure, and radius and thickness of the stage. */
+  /** Bounds of the posed figures and base, in stage units, for fitting the resting view. */
+  bounds: THREE.Box3[];
   figureHeight: number;
   radius: number;
   thickness: number;
@@ -40,6 +37,9 @@ async function loadFigure(file: string, pose: Pose): Promise<Figure> {
   materials.forEach((m, i) => {
     const p = mmd.pmx.materials[i];
     if (!p) return;
+    // The toon shader adds the PMX ambient colour even to black fabric.
+    // Use the scene fill for illumination and retain a little of the material tint.
+    if (m instanceof MMDToonMaterial) m.ambient.multiplyScalar(0.12);
     m.userData.outlineParameters = {
       thickness: p.edgeSize / 300,
       color: [p.edgeColor[0], p.edgeColor[1], p.edgeColor[2]],
@@ -48,11 +48,11 @@ async function loadFigure(file: string, pose: Pose): Promise<Figure> {
     };
   });
 
+  applyPose(mmd, pose);
   const holder = new THREE.Group();
   holder.add(mesh);
   holder.position.set(pose.place.x, 0, pose.place.z);
   holder.rotation.y = THREE.MathUtils.degToRad(pose.place.yaw);
-  applyPose(mmd, pose);
   return { mmd, holder };
 }
 
@@ -73,43 +73,58 @@ export async function loadStage(): Promise<Stage> {
   const figures = await Promise.all([loadFigure('Black.pmx', BLACK), loadFigure('White.pmx', WHITE)]);
 
   const group = new THREE.Group();
+  const sections = new Map<number, THREE.Box3>();
+  let footRadius = 0;
   let figureHeight = 0;
-  let reach = 0;
   for (const f of figures) {
-    // Stand each figure on the stage top: its lowest point (a sole or a toe) just touches it.
-    let minY = Infinity;
-    let maxY = -Infinity;
+    const box = new THREE.Box3();
+    forEachPosedVertex(f, (v) => box.expandByPoint(v));
+    f.holder.position.y -= box.min.y;
+    box.translate(new THREE.Vector3(0, -box.min.y, 0));
+    figureHeight = Math.max(figureHeight, box.max.y);
+    // A raised hand can be much nearer the camera than the top of the head.
+    // Keep their depth ranges distinct when fitting the perspective view.
     forEachPosedVertex(f, (v) => {
-      minY = Math.min(minY, v.y);
-      maxY = Math.max(maxY, v.y);
-    });
-    f.holder.position.y -= minY;
-    figureHeight = Math.max(figureHeight, maxY - minY);
-    forEachPosedVertex(f, (v) => {
-      reach = Math.max(reach, Math.hypot(v.x, v.z));
+      const depth = Math.floor(v.z);
+      if (!sections.has(depth)) sections.set(depth, new THREE.Box3());
+      sections.get(depth)!.expandByPoint(v);
+      if (v.y < box.max.y * 0.1) footRadius = Math.max(footRadius, Math.hypot(v.x, v.z));
     });
     group.add(f.holder);
   }
-  const radius = reach * STAGE_MARGIN;
-  const thickness = radius * STAGE_THICKNESS;
 
-  const stage = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius, radius, thickness, 160),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0 }),
-  );
-  stage.position.y = -thickness / 2;
+  // Size the plinth from the boots in both poses. Hair and sleeves can overhang.
+  const radius = footRadius + 1.05;
+  const thickness = 0.38;
+  const bevel = 0.09;
+  const profile = [
+    [0, -thickness], [radius - bevel, -thickness], [radius, -thickness + bevel],
+    [radius, -bevel], [radius - bevel * 0.3, -bevel * 0.3], [radius - bevel, 0],
+    [radius - bevel * 2, 0], [0, 0],
+  ].map(([r, y]) => new THREE.Vector2(r, y));
+  const material = new THREE.MeshStandardMaterial({ color: 0xc7cad2, roughness: 0.82 });
+  material.userData.outlineParameters = { visible: false };
+  const stage = new THREE.Mesh(new THREE.LatheGeometry(profile, 128), material);
   stage.receiveShadow = true;
-  stage.userData.outlineParameters = { visible: false };
   group.add(stage);
+  const bounds = [...sections.values()];
+  bounds.push(new THREE.Box3(
+    new THREE.Vector3(-radius, -thickness, -radius),
+    new THREE.Vector3(radius, 0, radius),
+  ));
 
   // One key light from the front, above and to the left, and a soft ambient fill. Nothing else is
   // lit, so everything around the stage stays black.
-  group.add(new THREE.AmbientLight(0xffffff, 1.2));
-  const key = new THREE.DirectionalLight(0xffffff, 2.2);
-  key.position.set(-0.45, 1.2, 1).multiplyScalar(figureHeight * 2);
+  group.add(new THREE.AmbientLight(0xfff5f4, 1.15));
+  const key = new THREE.DirectionalLight(0xfffcfa, 3.2);
+  key.position.set(-0.42, 1.5, 0.65).multiplyScalar(figureHeight * 2);
   key.target.position.set(0, figureHeight * 0.4, 0);
   key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.radius = 6;
+  key.shadow.blurSamples = 12;
+  key.shadow.intensity = 0.55;
+  key.shadow.autoUpdate = false;
   key.shadow.bias = -0.0005;
   key.shadow.normalBias = 0.02;
   group.add(key, key.target);
@@ -117,6 +132,7 @@ export async function loadStage(): Promise<Stage> {
   return {
     group,
     figures,
+    bounds,
     figureHeight,
     radius,
     thickness,
@@ -131,6 +147,7 @@ export async function loadStage(): Promise<Stage> {
       cam.near = 0.1;
       cam.far = figureHeight * 5 * scale;
       cam.updateProjectionMatrix();
+      key.shadow.needsUpdate = true;
     },
   };
 }

@@ -6,7 +6,10 @@ import { MeshBVH, StaticGeometryGenerator } from 'three-mesh-bvh';
 import { loadStage, type Figure } from '../stage';
 
 function region(name: string): string {
+  if (/^[左右]髮\d+$/.test(name)) return name.startsWith('左') ? 'tailL' : 'tailR';
   if (/髮|髪|もみあげ|アホ/.test(name)) return 'hair';
+  if (name === 'ネクタイ親') return 'knot';
+  if (/ネクタイ/.test(name)) return 'tie';
   if (/スカート/.test(name)) return 'skirt';
   if (/^左(肩|腕|ひじ|手|親指|人指|中指|薬指|小指)|^左袖/.test(name)) return 'armL';
   if (/^右(肩|腕|ひじ|手|親指|人指|中指|薬指|小指)|^右袖/.test(name)) return 'armR';

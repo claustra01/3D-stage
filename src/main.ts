@@ -14,12 +14,12 @@ const params = new URLSearchParams(location.search);
 const pinnedEye = parseEye(params.get('eye'));
 
 /** Where the view rests while no face is seen (cm, viewport frame). */
-const REST_EYE = new THREE.Vector3(0, 4, cal.viewDistanceCm);
+const REST_EYE = new THREE.Vector3(0, 1.5, cal.viewDistanceCm);
 
 // ---- rendering -------------------------------------------------------------------------------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.type = THREE.VSMShadowMap;
 // Draws the model's own edge lines (PMX edge colour and size) around it.
 const effect = new OutlineEffect(renderer);
 
@@ -35,9 +35,6 @@ addEventListener('resize', resize);
 resize();
 
 // ---- the stage behind the screen ---------------------------------------------------------------
-/** Share of the viewport height the stage and figure fill, seen from the resting eye. */
-const FILL = 0.8;
-
 let stage: Stage | null = null;
 let fittedTo = { w: 0, h: 0 };
 
@@ -48,44 +45,30 @@ loadStage()
   })
   .catch((err) => console.error('model failed to load', err));
 
-/**
- * Places the stage so the figures' feet are on the screen itself: the centre of the stage top lies in
- * the screen plane, on the viewport's vertical centre line. A point in the screen plane does not move
- * on screen when the head moves, so the stage stays put and moving the head turns the view around
- * the figures instead of sliding them across the screen. The front half of the stage stands out of
- * the screen, the back half behind it.
- *
- * The scale makes everything, from the bottom of the stage's front edge to the top of the figures,
- * fill FILL of the viewport height as seen from the resting eye, with equal space above and below.
- */
+/** Centre the full posed composition in the resting view, keeping the stage pivot on the screen. */
 function fitStage(s: Stage, w: number, h: number): void {
   if (Math.abs(w - fittedTo.w) < 0.01 && Math.abs(h - fittedTo.h) < 0.01) return;
   fittedTo = { w, h };
-  const { figureHeight: fh, radius: r, thickness: t } = s;
-  const ey = REST_EYE.y;
-  const ez = REST_EYE.z;
+  const halfW = w * 0.46;
+  const halfH = h * 0.45;
+  const { y: ey, z: ez } = REST_EYE;
 
-  // For a scale k (cm per unit), centre vertically and return the height filled on screen.
-  const place = (k: number) => {
-    const a = ez / (ez - r * k); // magnification of the stage's front edge, in front of the screen
-    // top = y0 + fh k (in the screen plane); bottom = ey + (y0 - t k - ey) a; top + bottom = 0.
-    const y0 = (-fh * k - ey * (1 - a) + t * k * a) / (1 + a);
-    const top = y0 + fh * k;
-    const bottom = ey + (y0 - t * k - ey) * a;
-    return { y0, span: top - bottom };
-  };
-  let lo = 0;
-  let hi = Math.min(h / fh, (ez * 0.5) / r); // keep the front edge well short of the eye
-  for (let i = 0; i < 50; i++) {
-    const mid = (lo + hi) / 2;
-    if (place(mid).span < FILL * h) lo = mid;
-    else hi = mid;
+  // Slopes of the four planes through the eye and the frame margins. Project the
+  // bounds onto them before scaling, including protruding hands and the rear figure.
+  let top = -Infinity;
+  let bottom = Infinity;
+  let side = 0;
+  for (const { min, max } of s.bounds) {
+    for (const z of [min.z, max.z]) {
+      top = Math.max(top, max.y + z * (halfH - ey) / ez);
+      bottom = Math.min(bottom, min.y + z * (-halfH - ey) / ez);
+      side = Math.max(side, Math.max(-min.x, max.x) + z * halfW / ez);
+    }
   }
-  const k = Math.min(lo, (w * 0.9) / (2 * r)); // never wider than the viewport
-  const { y0 } = place(k);
-  s.group.scale.setScalar(k);
-  s.group.position.set(0, y0, 0);
-  s.setScale(k);
+  const scale = Math.min(2 * halfH / (top - bottom), halfW / side);
+  s.group.scale.setScalar(scale);
+  s.group.position.set(0, -(top + bottom) * scale / 2, 0);
+  s.setScale(scale);
 }
 
 /**
