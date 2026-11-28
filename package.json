@@ -1,0 +1,22 @@
+{
+  "name": "window-room",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc",
+    "postinstall": "node scripts/setup-assets.mjs",
+    "predev": "node scripts/setup-assets.mjs"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.2.3",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}
