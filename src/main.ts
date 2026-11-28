@@ -30,7 +30,6 @@ const camera = new THREE.PerspectiveCamera();
 let bufferWidth = 0;
 let bufferHeight = 0;
 let bufferRatio = 0;
-const handheld = matchMedia('(pointer: coarse)');
 
 function resize(): DOMRectReadOnly {
   // The visual viewport follows mobile browser chrome and screen rotation.
@@ -84,23 +83,24 @@ function fitStage(s: Stage, w: number, h: number): void {
   let bottom = Infinity;
   let side = 0;
   let nearest = 0;
-  const reserveViewingArc = handheld.matches || w < h;
   const tilt = Math.sin(MAX_PITCH);
   const cosTilt = Math.cos(MAX_PITCH);
   for (const { min, max } of s.bounds) {
-    // On mobile and narrow screens reserve room for the entire viewing arc: rotating
-    // around the stage can bring a sleeve or hair closer to the lens.
+    // Reserve room throughout the viewing arc, including when a sleeve or
+    // hair turns towards the lens. Keep the scale fixed as the view moves.
     const radius = Math.hypot(Math.max(-min.x, max.x), Math.max(-min.z, max.z));
-    const x = reserveViewingArc ? radius : Math.max(-min.x, max.x);
-    const yMin = reserveViewingArc ? Math.min(min.y, min.y * cosTilt) - radius * tilt : min.y;
-    const yMax = reserveViewingArc ? Math.max(max.y, max.y * cosTilt) + radius * tilt : max.y;
-    const depth = reserveViewingArc ? radius + Math.max(Math.abs(min.y), Math.abs(max.y)) * tilt : Math.max(-min.z, max.z);
+    const height = Math.max(Math.abs(min.y), Math.abs(max.y));
+    const yMin = Math.min(min.y, min.y * cosTilt) - radius * tilt;
+    const yMax = Math.max(max.y, max.y * cosTilt) + radius * tilt;
+    const depth = radius + height * tilt;
     nearest = Math.max(nearest, depth);
-    for (const z of reserveViewingArc ? [-depth, depth] : [min.z, max.z]) {
+    for (const z of [-depth, depth]) {
       top = Math.max(top, yMax + z * (halfH - ey) / ez);
       bottom = Math.min(bottom, yMin + z * (-halfH - ey) / ez);
-      side = Math.max(side, x + z * halfW / ez);
     }
+    // The largest sideways extent and largest depth cannot occur together.
+    const slope = halfW / ez;
+    side = Math.max(side, radius * Math.hypot(1, slope) + height * tilt * slope);
   }
   const scale = Math.min(2 * halfH / (top - bottom), halfW / side, ez * 0.5 / nearest);
   s.group.scale.setScalar(scale);
@@ -160,9 +160,9 @@ if (!pinnedEye && !params.has('notrack')) {
  * their limits instead of stopping hard.
  */
 const SWING = 2.5;
-const MAX_YAW = THREE.MathUtils.degToRad(70);
+const MAX_YAW = THREE.MathUtils.degToRad(135);
 const FOLLOW = 0.35;
-const MAX_PITCH = THREE.MathUtils.degToRad(12);
+const MAX_PITCH = THREE.MathUtils.degToRad(30);
 /** Smoothing time constants (s): quick sideways, slow up and down. */
 const SMOOTH_YAW = 0.06;
 const SMOOTH_PITCH = 0.25;
