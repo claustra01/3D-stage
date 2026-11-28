@@ -11,7 +11,7 @@ npm run dev
 
 | 項目 | 内容 |
 |---|---|
-| モデル | Sour式初音ミク Ver.1.02（`White.pmx` を使用） |
+| モデル | Sour式初音ミク Ver.1.02（`White.pmx` と `Black.pmx` を使用） |
 | 製作者 | Sour暄 |
 | 配布元 | https://bowlroll.net/file/146103 |
 | 置き場所 | `public/models/sour-miku/`（配布 zip の中身を無加工のまま配置） |

@@ -111,3 +111,27 @@ export async function check(): Promise<string> {
   });
   return lines.join('\n');
 }
+
+/** Rest-pose size of each body region by height: furthest reach from the figure's axis, and depth range. */
+export async function measure(): Promise<string> {
+  const stage = await loadStage();
+  const f = stage.figures[1];
+  f.mmd.mesh.pose();
+  f.mmd.mesh.updateMatrixWorld(true);
+  const regions = vertexRegions(f);
+  const pos = f.mmd.mesh.geometry.getAttribute('position');
+  const bands: Record<string, { r: number; x: number; zmin: number; zmax: number }> = {};
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const key = `${regions[i].padEnd(5)} y${(Math.floor(y / 1.5) * 1.5).toFixed(1).padStart(5)}`;
+    const b = (bands[key] ??= { r: 0, x: 0, zmin: Infinity, zmax: -Infinity });
+    b.r = Math.max(b.r, Math.hypot(pos.getX(i), pos.getZ(i)));
+    b.x = Math.max(b.x, Math.abs(pos.getX(i)));
+    b.zmin = Math.min(b.zmin, pos.getZ(i));
+    b.zmax = Math.max(b.zmax, pos.getZ(i));
+  }
+  return Object.entries(bands)
+    .sort()
+    .map(([k, b]) => `${k}  r ${b.r.toFixed(2)}  |x| ${b.x.toFixed(2)}  z ${b.zmin.toFixed(2)}..${b.zmax.toFixed(2)}`)
+    .join('\n');
+}
