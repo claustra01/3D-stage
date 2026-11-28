@@ -1,13 +1,9 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutlineEffect } from 'three/addons/effects/OutlineEffect.js';
 import { DEFAULTS, loadCalibration, saveCalibration } from './calibration';
 import { DebugOverlay } from './debugOverlay';
 import { HeadTracker } from './headTracker';
-import { loadBakedRoom, type BakedRoom } from './room/bakedRoom';
-import { buildOutside, type Outside } from './room/outside';
+import { loadStage, type Stage } from './stage';
 import { measureViewport } from './viewport';
 
 const canvas = document.getElementById('view') as HTMLCanvasElement;
@@ -21,86 +17,110 @@ const pinnedEye = parseEye(params.get('eye'));
 const REST_EYE = new THREE.Vector3(0, 4, cal.viewDistanceCm);
 
 // ---- rendering -------------------------------------------------------------------------------
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-renderer.toneMapping = THREE.AgXToneMapping;
-renderer.toneMappingExposure = Number(params.get('exposure')) || 0.9;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+// Draws the model's own edge lines (PMX edge colour and size) around it.
+const effect = new OutlineEffect(renderer);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#000');
 const camera = new THREE.PerspectiveCamera();
 
-const composer = new EffectComposer(
-  renderer,
-  new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }),
-);
-composer.addPass(new RenderPass(scene, camera));
-// Only the light fittings and the moon are bright enough to bloom.
-composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.35, 0.5, 1.2));
-composer.addPass(new OutputPass());
-
 function resize(): void {
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  composer.setPixelRatio(renderer.getPixelRatio());
   renderer.setSize(innerWidth, innerHeight, false);
-  composer.setSize(innerWidth, innerHeight);
 }
 addEventListener('resize', resize);
 resize();
 
-// ---- the room behind the screen ----------------------------------------------------------------
-let room: BakedRoom | null = null;
-let outside: Outside | null = null;
+// ---- the stage behind the screen ---------------------------------------------------------------
+/** Share of the viewport height the stage and figure fill, seen from the resting eye. */
+const FILL = 0.8;
+
+let stage: Stage | null = null;
 let fittedTo = { w: 0, h: 0 };
 
-loadBakedRoom(renderer.capabilities.getMaxAnisotropy())
-  .then((r) => {
-    room = r;
-    scene.add(r.group);
+loadStage()
+  .then((s) => {
+    stage = s;
+    scene.add(s.group);
   })
-  .catch((err) => console.error('room failed to load', err));
+  .catch((err) => console.error('model failed to load', err));
 
 /**
- * The room is a fixed model. It is scaled so its floor and ceiling meet the bottom and top edges of
- * the viewport; it is wider than the viewport, so its side walls sit beyond the left and right edges
- * and come into view only when you look in from the side.
+ * Places the stage so the figures' feet are on the screen itself: the centre of the stage top lies in
+ * the screen plane, on the viewport's vertical centre line. A point in the screen plane does not move
+ * on screen when the head moves, so the stage stays put and moving the head turns the view around
+ * the figures instead of sliding them across the screen. The front half of the stage stands out of
+ * the screen, the back half behind it.
+ *
+ * The scale makes everything, from the bottom of the stage's front edge to the top of the figures,
+ * fill FILL of the viewport height as seen from the resting eye, with equal space above and below.
  */
-function fitRoom(r: BakedRoom, w: number, h: number): void {
+function fitStage(s: Stage, w: number, h: number): void {
   if (Math.abs(w - fittedTo.w) < 0.01 && Math.abs(h - fittedTo.h) < 0.01) return;
   fittedTo = { w, h };
-  const k = h / r.info.height; // cm per metre
-  r.group.scale.setScalar(k);
-  r.group.position.set(0, -h / 2, 0);
-  r.group.updateMatrixWorld(true);
+  const { figureHeight: fh, radius: r, thickness: t } = s;
+  const ey = REST_EYE.y;
+  const ez = REST_EYE.z;
 
-  if (outside) {
-    scene.remove(outside.group);
-    outside.dispose();
+  // For a scale k (cm per unit), centre vertically and return the height filled on screen.
+  const place = (k: number) => {
+    const a = ez / (ez - r * k); // magnification of the stage's front edge, in front of the screen
+    // top = y0 + fh k (in the screen plane); bottom = ey + (y0 - t k - ey) a; top + bottom = 0.
+    const y0 = (-fh * k - ey * (1 - a) + t * k * a) / (1 + a);
+    const top = y0 + fh * k;
+    const bottom = ey + (y0 - t * k - ey) * a;
+    return { y0, span: top - bottom };
+  };
+  let lo = 0;
+  let hi = Math.min(h / fh, (ez * 0.5) / r); // keep the front edge well short of the eye
+  for (let i = 0; i < 50; i++) {
+    const mid = (lo + hi) / 2;
+    if (place(mid).span < FILL * h) lo = mid;
+    else hi = mid;
   }
-  const backZ = -(r.info.depth + r.info.wallThickness) * k;
-  outside = buildOutside(backZ, REST_EYE);
-  scene.add(outside.group);
+  const k = Math.min(lo, (w * 0.9) / (2 * r)); // never wider than the viewport
+  const { y0 } = place(k);
+  s.group.scale.setScalar(k);
+  s.group.position.set(0, y0, 0);
+  s.setScale(k);
 }
 
 /**
- * Off-axis (asymmetric) frustum: the eye looks straight into the screen and the frustum's edges pass
- * through the viewport's physical corners, so the viewport behaves as a window.
+ * The lens: the frustum from the resting eye through the viewport's physical corners, so the resting
+ * picture is exactly what a window in the screen would show. It does not change with the head.
  */
-function applyOffAxis(eye: THREE.Vector3, w: number, h: number): void {
+function setLens(w: number, h: number): void {
   const near = 0.5;
   const far = 20000;
-  camera.position.copy(eye);
-  camera.quaternion.identity();
-  camera.updateMatrixWorld(true);
-  const k = near / eye.z;
+  const k = near / REST_EYE.z;
   camera.projectionMatrix.makePerspective(
-    (-w / 2 - eye.x) * k,
-    (w / 2 - eye.x) * k,
-    (h / 2 - eye.y) * k,
-    (-h / 2 - eye.y) * k,
+    (-w / 2 - REST_EYE.x) * k,
+    (w / 2 - REST_EYE.x) * k,
+    (h / 2 - REST_EYE.y) * k,
+    (-h / 2 - REST_EYE.y) * k,
     near,
     far,
   );
   camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+}
+
+/**
+ * The view turns round the figures' feet (the centre of the stage top): the resting camera is turned
+ * rigidly about that point, by `pitch` up and then `yaw` round the vertical. The point keeps its
+ * place on screen, so the stage stays put, and each picture is an ordinary perspective from the new
+ * side, never stretched.
+ */
+const qYaw = new THREE.Quaternion();
+const qPitch = new THREE.Quaternion();
+function setView(yaw: number, pitch: number, pivot: THREE.Vector3): void {
+  qYaw.setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+  qPitch.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -pitch);
+  camera.quaternion.copy(qYaw).multiply(qPitch);
+  camera.position.copy(REST_EYE).sub(pivot).applyQuaternion(camera.quaternion).add(pivot);
+  camera.updateMatrixWorld(true);
 }
 
 // ---- tracking --------------------------------------------------------------------------------
@@ -113,8 +133,24 @@ if (!pinnedEye && !params.has('notrack')) {
   tracker.start().catch((err) => console.warn('head tracking unavailable:', err));
 }
 
-const eye = REST_EYE.clone();
-const goal = new THREE.Vector3();
+/**
+ * How the head turns the view. The head's direction from the viewport centre is an angle; sideways the
+ * view turns round the figures SWING times as far, so leaning a little shows them from the side. Up and
+ * down it turns only FOLLOW times as far, and slowly, so the stage never bobs. Both ease off towards
+ * their limits instead of stopping hard.
+ */
+const SWING = 2.5;
+const MAX_YAW = THREE.MathUtils.degToRad(70);
+const FOLLOW = 0.35;
+const MAX_PITCH = THREE.MathUtils.degToRad(12);
+/** Smoothing time constants (s): quick sideways, slow up and down. */
+const SMOOTH_YAW = 0.06;
+const SMOOTH_PITCH = 0.25;
+const REST_ELEVATION = Math.atan2(REST_EYE.y, REST_EYE.z);
+
+const eye = REST_EYE.clone(); // where the head is (cm, viewport frame), for the overlay
+const view = { yaw: 0, pitch: 0 };
+const pivot = new THREE.Vector3();
 const lastTracked = REST_EYE.clone();
 let presence = 0; // 0 = resting view, 1 = following the face
 
@@ -129,10 +165,10 @@ function frame(now: number): void {
   fps += (1 / Math.max(dt, 1e-3) - fps) * 0.05;
 
   const vp = measureViewport(cal);
-  if (room) fitRoom(room, vp.w, vp.h);
+  if (stage) fitStage(stage, vp.w, vp.h);
 
   if (pinnedEye) {
-    goal.copy(pinnedEye);
+    eye.copy(pinnedEye);
   } else {
     const est = tracker?.estimate(now, vp.camX, vp.camY, cal.viewDistanceCm);
     if (est) {
@@ -142,20 +178,25 @@ function frame(now: number): void {
       presence = Math.max(0, presence - dt / 1.5);
     }
     const k = presence * presence * (3 - 2 * presence);
-    goal.copy(REST_EYE).lerp(lastTracked, k);
+    eye.copy(REST_EYE).lerp(lastTracked, k);
   }
-  goal.z = Math.max(goal.z, 15);
+  const z = Math.max(eye.z, 15);
+  const yawGoal = MAX_YAW * Math.tanh((SWING * Math.atan2(eye.x, z)) / MAX_YAW);
+  const pitchGoal = MAX_PITCH * Math.tanh((FOLLOW * (Math.atan2(eye.y, z) - REST_ELEVATION)) / MAX_PITCH);
+  // Pinned viewpoints (screenshots) are shown at once; tracked ones are eased.
+  const ease = (tau: number) => (pinnedEye ? 1 : 1 - Math.exp(-dt / tau));
+  view.yaw += (yawGoal - view.yaw) * ease(SMOOTH_YAW);
+  view.pitch += (pitchGoal - view.pitch) * ease(SMOOTH_PITCH);
 
-  // Render-rate smoothing only hides the 30 Hz steps of the camera.
-  eye.lerp(goal, 1 - Math.exp(-dt / 0.016));
-
-  applyOffAxis(eye, vp.w, vp.h);
-  outside?.update(now / 1000);
-  composer.render(dt);
+  if (stage) pivot.copy(stage.group.position);
+  setLens(vp.w, vp.h);
+  setView(view.yaw, view.pitch, pivot);
+  effect.render(scene, camera);
 
   if (debug.visible) {
     debug.update(tracker, [
       `eye   ${fmt(eye.x)} ${fmt(eye.y)} ${fmt(eye.z)} cm  presence ${presence.toFixed(2)}`,
+      `view  yaw ${fmt(THREE.MathUtils.radToDeg(view.yaw))}°  pitch ${fmt(THREE.MathUtils.radToDeg(view.pitch))}°`,
       tracker ? `dist  ${tracker.rawZ.toFixed(1)} cm measured (drawn for ${cal.viewDistanceCm} cm)` : 'tracking off',
       tracker
         ? `det   ${tracker.detectMs.toFixed(1)} ms  cam ${(1000 / tracker.frameIntervalMs).toFixed(0)} fps  lag ${tracker.latencyMs.toFixed(0)} ms`

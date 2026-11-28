@@ -20,8 +20,11 @@ const CANONICAL_IPD_CM = 6.3;
 // The face geometry pipeline assumes this vertical field of view when it solves for depth.
 const MEDIAPIPE_VFOV_DEG = 63;
 
-/** Camera capture plus processing latency that the filtered velocity is allowed to make up for. */
-const MAX_PREDICT_S = 0.07;
+/**
+ * Camera capture plus processing latency that the filtered velocity may make up for. Off: the view
+ * swings further than the head, and a prediction overshoots each time the head stops.
+ */
+const MAX_PREDICT_S = 0;
 
 export interface EyeEstimate {
   /** Panel frame (origin at panel centre, x right, y up, z towards the viewer), cm. */
