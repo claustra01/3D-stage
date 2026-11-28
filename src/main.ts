@@ -27,12 +27,37 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color('#000');
 const camera = new THREE.PerspectiveCamera();
 
-function resize(): void {
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.setSize(innerWidth, innerHeight, false);
+let bufferWidth = 0;
+let bufferHeight = 0;
+let bufferRatio = 0;
+const handheld = matchMedia('(pointer: coarse)');
+
+function resize(): DOMRectReadOnly {
+  // The visual viewport follows mobile browser chrome and screen rotation.
+  // Let native pinch zoom behave normally while it is active.
+  const viewport = window.visualViewport;
+  if (viewport && Math.abs(viewport.scale - 1) < 0.01) {
+    const width = `${viewport.width}px`;
+    const height = `${viewport.height}px`;
+    if (canvas.style.width !== width) canvas.style.width = width;
+    if (canvas.style.height !== height) canvas.style.height = height;
+  } else {
+    canvas.style.removeProperty('width');
+    canvas.style.removeProperty('height');
+  }
+  const rect = canvas.getBoundingClientRect();
+  const ratio = Math.min(devicePixelRatio, 2);
+  const width = Math.max(1, Math.round(rect.width));
+  const height = Math.max(1, Math.round(rect.height));
+  if (width !== bufferWidth || height !== bufferHeight || ratio !== bufferRatio) {
+    if (ratio !== bufferRatio) renderer.setPixelRatio(ratio);
+    renderer.setSize(width, height, false);
+    bufferWidth = width;
+    bufferHeight = height;
+    bufferRatio = ratio;
+  }
+  return rect;
 }
-addEventListener('resize', resize);
-resize();
 
 // ---- the stage behind the screen ---------------------------------------------------------------
 let stage: Stage | null = null;
@@ -49,8 +74,8 @@ loadStage()
 function fitStage(s: Stage, w: number, h: number): void {
   if (Math.abs(w - fittedTo.w) < 0.01 && Math.abs(h - fittedTo.h) < 0.01) return;
   fittedTo = { w, h };
-  const halfW = w * 0.46;
-  const halfH = h * 0.45;
+  const halfW = w * 0.45;
+  const halfH = h * 0.44;
   const { y: ey, z: ez } = REST_EYE;
 
   // Slopes of the four planes through the eye and the frame margins. Project the
@@ -58,14 +83,26 @@ function fitStage(s: Stage, w: number, h: number): void {
   let top = -Infinity;
   let bottom = Infinity;
   let side = 0;
+  let nearest = 0;
+  const reserveViewingArc = handheld.matches || w < h;
+  const tilt = Math.sin(MAX_PITCH);
+  const cosTilt = Math.cos(MAX_PITCH);
   for (const { min, max } of s.bounds) {
-    for (const z of [min.z, max.z]) {
-      top = Math.max(top, max.y + z * (halfH - ey) / ez);
-      bottom = Math.min(bottom, min.y + z * (-halfH - ey) / ez);
-      side = Math.max(side, Math.max(-min.x, max.x) + z * halfW / ez);
+    // On mobile and narrow screens reserve room for the entire viewing arc: rotating
+    // around the stage can bring a sleeve or hair closer to the lens.
+    const radius = Math.hypot(Math.max(-min.x, max.x), Math.max(-min.z, max.z));
+    const x = reserveViewingArc ? radius : Math.max(-min.x, max.x);
+    const yMin = reserveViewingArc ? Math.min(min.y, min.y * cosTilt) - radius * tilt : min.y;
+    const yMax = reserveViewingArc ? Math.max(max.y, max.y * cosTilt) + radius * tilt : max.y;
+    const depth = reserveViewingArc ? radius + Math.max(Math.abs(min.y), Math.abs(max.y)) * tilt : Math.max(-min.z, max.z);
+    nearest = Math.max(nearest, depth);
+    for (const z of reserveViewingArc ? [-depth, depth] : [min.z, max.z]) {
+      top = Math.max(top, yMax + z * (halfH - ey) / ez);
+      bottom = Math.min(bottom, yMin + z * (-halfH - ey) / ez);
+      side = Math.max(side, x + z * halfW / ez);
     }
   }
-  const scale = Math.min(2 * halfH / (top - bottom), halfW / side);
+  const scale = Math.min(2 * halfH / (top - bottom), halfW / side, ez * 0.5 / nearest);
   s.group.scale.setScalar(scale);
   s.group.position.set(0, -(top + bottom) * scale / 2, 0);
   s.setScale(scale);
@@ -147,7 +184,12 @@ function frame(now: number): void {
   prev = now;
   fps += (1 / Math.max(dt, 1e-3) - fps) * 0.05;
 
-  const vp = measureViewport(cal);
+  const rect = resize();
+  if (rect.width <= 0 || rect.height <= 0) {
+    requestAnimationFrame(frame);
+    return;
+  }
+  const vp = measureViewport(cal, rect);
   if (stage) fitStage(stage, vp.w, vp.h);
 
   if (pinnedEye) {
